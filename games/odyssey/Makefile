@@ -32,6 +32,10 @@ $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
+# The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
+# SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
+# these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
+$(OUT)/odyssey-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/odyssey-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) runtime/game_info.plist Makefile
 	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include \
@@ -67,11 +71,18 @@ $(OUT)/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate prebuilt/macos
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d' ' -f1)" = "$$(cut -d' ' -f1 prebuilt/macos-arm64/totk_xlate.sha256)"
 	cp "$<" "$@" && chmod +x "$@"
+ifeq ($(PREBUILT_SPIRV_CROSS),1)
+# scripts/build_odyssey.py put the release's prebuilt spirv-cross there (tools/prebuilt.py: the same commit, sources
+# and flags as the rules below): nothing to compile
+$(OUT)/spirv-cross/spirv-cross:
+	test -x "$@"
+else
 $(OUT)/spirv-cross/obj/%.cpp.o: $(WORK)/src/SPIRV-Cross/%.cpp Makefile
 	@mkdir -p "$(dir $@)"
 	xcrun clang++ -O3 -DNDEBUG -std=c++11 -arch arm64 -Wno-deprecated-declarations -c "$<" -o "$@"
 $(OUT)/spirv-cross/spirv-cross: $(SPIRV_CROSS_OBJECTS)
 	xcrun clang++ -arch arm64 $(SPIRV_CROSS_OBJECTS) -o "$@"
+endif
 
 clean:
 	rm -rf "$(OUT)/obj" "$(OUT)/odyssey-native"

@@ -298,18 +298,15 @@ def shared_list_games():
 def newest_shader_list(game, work, given=None):
     """The shared shader list an update brings the app up to (user 2026-11-17: "极速更新也要补新着色器（包含 检查着色器的
     功能）"): the game's newest on GitHub, the one the Launcher's Check shaders reads (shader_update.download), so an
-    express update leaves nothing for that check to find. Offline, or when the download fails, the list of this
-    repository's code, with the reason in the log; given (--list) a file instead. Returns (file, where it came from)."""
+    express update leaves nothing for that check to find. In a released Launcher (no network needed), offline, or when
+    the download fails, the list of this code, with the reason in the log (shader_update.newest); given (--list) a file
+    instead. Returns (file, where it came from)."""
     import shader_update
     if given:
         return Path(given).expanduser().resolve(), 'given with --list'
-    own = build_app.REPO / shader_update.LISTS[game]
     folder = work / 'shader-list'
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        return shader_update.download(game, folder), 'the newest on GitHub'
-    except RuntimeError as e:
-        return own, f'this repository\'s copy ({e})'
+    return shader_update.newest(game, folder)
 
 
 def work_files_from_app(tree, app, version, logs):
@@ -428,7 +425,7 @@ def check_game_data(data, res, version):
         if not font.is_file() or sha256(font) != fonts[f'FONT{i}_SHA256']:
             raise BuildError(f'{data}: made for other shared fonts than the app\'s ({font.name}); a full rebuild with '
                              f'build_app.py is required')
-    if version.startswith('botw'):
+    if version.startswith('botw') or (data / 'aoc-config.txt').is_file():   # Bananza's: only an app with add-ons has it
         aoc = config(data / 'aoc-config.txt')
         for index in (1, 2):
             if int(aoc['AOC_PRESENT_MASK']) >> (index - 1) & 1 and \
@@ -934,7 +931,7 @@ def main(argv):
         new_res = tmp / 'Contents/Resources/totk'
         new_data = new_res / f'build/game-data/{version}'
         if data != res / f'build/game-data/{version}':
-            for name in build_app.game_data_files(version):
+            for name in build_app.game_data_files(version) + tuple(n for n in build_app.game_data_optional(version) if (data / n).is_file()):
                 clone(data / name, new_data / name)
         if translate:
             replace_seed(tree, tmp, version, game, logs, bundle_id)
