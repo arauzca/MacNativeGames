@@ -7,6 +7,7 @@
 #include "autoload.h"
 #include "runtime.h"
 #include "fs_host.h"
+#include "fs_path.h"
 #include "handle_close.h"   /* the closes of files and directories (PR #2564) */
 #include "game_version.h"
 #include <dirent.h>
@@ -25,7 +26,6 @@
 #define R_NOT_EMPTY 0x1002u
 #define R_TARGET_NOT_FOUND 0x7d402u
 #define R_INVALID_ARGUMENT 0x2ee202u
-#define R_INVALID_PATH 0x2ee602u
 #define R_OPEN_MODE 0x307402u
 #define R_APPEND_REQUIRED 0x2f5e02u
 #ifdef GAME_BOTW
@@ -141,13 +141,9 @@ static unsigned mount_add(const char *name, int kind, const char *root) {
     fprintf(stderr, "[totk] fs mount %s: -> %s\n", name, root);
     return 0;
 }
-static int component_ok(const char *c, size_t n) { return n && !(n == 1 && c[0] == '.') && !(n == 2 && c[0] == '.' && c[1] == '.'); }
-/* "name:/a/b" -> host path; 0 on success; *kind = the mount's kind (M_SAVE ...) when kind is given */
+/* "name:/a/b" -> host path (fs_path.h); 0 on success; *kind = the mount's kind (M_SAVE ...) when kind is given */
 static unsigned host_path_kind(const char *path, char *out, size_t cap, int *kind) {
-    if (!path) return R_INVALID_PATH;
-    const char *colon = strchr(path, ':');
-    if (!colon || colon[1] != '/') return R_INVALID_PATH;
-    size_t n = (size_t)(colon - path);
+    size_t n = 0; unsigned r = fs_path_mount(path, &n); if (r) return r;
     pthread_mutex_lock(&lock);
     const Mount *m = NULL;
     for (int i = 0; i < 16; i++) if (mounts[i].kind && strlen(mounts[i].name) == n && !strncmp(mounts[i].name, path, n)) m = &mounts[i];
@@ -156,11 +152,7 @@ static unsigned host_path_kind(const char *path, char *out, size_t cap, int *kin
     pthread_mutex_unlock(&lock);
     if (!m) return R_PATH_NOT_FOUND;
     if (kind) *kind = k;
-    const char *rest = colon + 1;
-    for (const char *q = rest + 1; *q;) { const char *e = strchr(q, '/'); size_t len = e ? (size_t)(e - q) : strlen(q); if (!e && !len) break; if (!component_ok(q, len) || memchr(q, '\\', len)) return R_INVALID_PATH; q = e ? e + 1 : q + len; }
-    if (snprintf(out, cap, "%s%s", root, rest) >= (int)cap) return R_INVALID_PATH;
-    size_t L = strlen(out); while (L > strlen(root) && out[L - 1] == '/') out[--L] = 0;
-    return 0;
+    return fs_path_in_folder(root, path + n + 1, out, cap);
 }
 static unsigned host_path(const char *path, char *out, size_t cap) { return host_path_kind(path, out, cap, NULL); }
 /* A change to save data through a path (create, delete, rename, directories): marks the save as in progress. */
@@ -453,8 +445,14 @@ void runtime_save_probe(void) {
     printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close\"}\n", checks);
 }
 
+/* SDK 21's fsp-srv global read cache (Splatoon Raiders calls it at start): the host's RomFS is memory-mapped and has no
+   such cache. The SDK's own function opens fsp-srv, which this host does not serve. */
+static void global_cache_on(void *buf, size_t size) { (void)buf; (void)size; }
+static void global_cache_off(void) {}
 void *runtime_fs_host_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+        {"_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", global_cache_on},
+        {"_ZN2nn2fs26DisableGlobalFileDataCacheEv", global_cache_off},
         {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", open_file}, {"_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", file_size}, BOTW_AOC_TABLE
         {"_ZN2nn2fs9CloseFileENS0_10FileHandleE", close_file}, {"_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", entry_type},
         {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", read_file}, {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", read_options},

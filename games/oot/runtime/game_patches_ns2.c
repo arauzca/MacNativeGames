@@ -748,12 +748,14 @@ void runtime_game_patches(Module *m) {
     patch_pokopia_display(m);
 #elif defined(GAME_OOT) && !TARGET_OS_IPHONE
     patch_oot_timestep(m);
+    patch_oot_physics_steps(m);
     oot_gohma_install(m);
     patch_oot_fixed_res(m);
     patch_oot_aspect(m);
     oot_vr_install(m);
     oot_model_swap_install(m);
     oot_prompt_install(m);
+    oot_note_wait_install(m);
     patch_oot_window_textures(m);
     patch_oot_render_target_pool(m);
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */

@@ -45,7 +45,10 @@ the installed game data is kept, so the first start does not verify the 16 GB ag
 the app folder. If the installed app then fails its --check, the replaced one is put back. A running game is waited for,
 not closed.
 """
-import argparse, json, os, plistlib, re, struct, subprocess, sys, time
+import os, sys
+# no bytecode from this command or a Python it starts: build_app.py says why
+sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
+import argparse, json, plistlib, re, struct, subprocess, time
 from pathlib import Path
 
 import build_app
@@ -86,7 +89,9 @@ FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
                    'org.macnativegames.by3': ('by3', 'Bayonetta 3'),
                    'org.macnativegames.alc': ('alc', 'Astral Chain'),
                    'org.macnativegames.lm3': ('lm3', "Luigi's Mansion 3"),
-                   'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal')}
+                   'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal'),
+                   'org.macnativegames.ark': ('ark', 'ARK: Survival Evolved'),
+                   'org.macnativegames.jamboree': ('jamboree', 'Super Mario Party Jamboree')}   # 2026-12-21
 # Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
 # first three: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
 # TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version'). The third batch: each
@@ -96,7 +101,8 @@ FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'mvdk': {'1.0
                        'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
                        'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
                        'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
-                       'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120', '1.4.0': 'v140'}, 'p5r': {'1.0.2': 'v65536'}}
+                       'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120', '1.4.0': 'v140'}, 'p5r': {'1.0.2': 'v65536'},
+                       'ark': {'2.0.15': 'v1114112'}, 'jamboree': {'2.3.0': 'v458752'}}
 
 
 def full_build_only(app):
@@ -134,6 +140,10 @@ def ocarina_app(app):
 
 def fefw_app(app):
     return _app_executable(app) == 'FortunesWeave'
+
+
+def cp77_app(app):
+    return _app_executable(app) == 'Cyberpunk2077'
 
 
 def _standalone_ns2_module(game):
@@ -175,6 +185,11 @@ def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, c
 def update_fefw(app, work, remake=False, shared=None):
     """Fire Emblem: Fortune's Weave carries its own build, like build_app.build_fefw."""
     _update_standalone_ns2('fefw', app, work, remake=remake, shared=shared)
+
+
+def update_cp77(app, work, remake=False, shared=None):
+    """Cyberpunk 2077 carries its own build, like build_app.build_cp77. No shared shader list yet."""
+    _update_standalone_ns2('cp77', app, work, remake=remake, shared=shared)
 
 
 def app_identity(app):
@@ -232,7 +247,8 @@ def check_seed_chain(res, chain, *, remake=False, key_rule=None):
                          f'build_app.py; the app was not changed')
     rule = translator = None
     version = str(manifest.get('version'))
-    if build_app.ns2_game(version):
+    ns2 = build_app.ns2_game(version)
+    if ns2:
         rule = key_rule or runtime_key_rule()
         if manifest.get('shader_key_rule') != rule and not remake:
             raise BuildError(f'the app\'s startup shaders are named by shader key rule {manifest.get("shader_key_rule") or "(none recorded)"}, '
@@ -246,6 +262,13 @@ def check_seed_chain(res, chain, *, remake=False, key_rule=None):
                              f'({build_app.game_translator(build_app.GAME, version).relative_to(build_app.REPO)}): its fixes reach the '
                              f'seed only when it is made again. Pass --seed to make it again from the work folder of the app\'s '
                              f'build (no game file or keys), or do a full rebuild with build_app.py; the app was not changed')
+        # Early Splatoon builds used zero-based clip depth. The key rule and translator
+        # can both match while every vertex shader lacks the game's near-plane conversion.
+        if version == 'splr' and manifest.get('nvn_depth_mode') != ns2['depth_mode']:
+            if remake:
+                return True
+            raise BuildError("Splatoon Raiders needs a new shader seed for its NVN depth mode. "
+                             "Pass --seed or rebuild the app with build_app.py")
     return (found != chain or (rule is not None and manifest.get('shader_key_rule') != rule)
             or (translator is not None and manifest.get('translator_code_sha256') != translator))
 
@@ -476,6 +499,42 @@ def list_adds_shaders(app, version, tree, listfile, logs):
     return True
 
 
+def seed_corpus_behind(res, version):
+    """Whether a Switch 2 app's startup seed was made before this repository read all the game's shader files
+    (games/totk/scripts/ns2_shader_corpus.py CORPUS_RULES; the seed's inputs name the rule it was made with, none is 1)."""
+    if build_app.ns2_game(version) is None:
+        return False
+    scripts = str(build_app.GAME / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from ns2_shader_corpus import corpus_rule
+    try:
+        made = json.loads((res / 'build/shader-seed/seed-manifest.json').read_text()).get('inputs', {}).get('corpus_rule', 1)
+    except (OSError, ValueError, AttributeError):
+        return False   # check_seed_chain says what is wrong with such a seed
+    return made < corpus_rule(version)
+
+
+def corpus_adds_shaders(app, version, tree, logs):
+    """Whether an express update makes the app's startup seed again because this repository finds more of the game's
+    shaders than it was made with (#2570: the nine of the movie upscaler in Tears of the Kingdom NS2, compiled at the
+    first movie after every update, 27 s on an M6, 45 s on an M4 Max), and the work folder can (files it lacks are taken from
+    the app first, work_files_from_app). Nothing is refused for it: without the files the app keeps the seed it has."""
+    if not seed_corpus_behind(app / 'Contents/Resources/totk', version):
+        return False
+    work_files_from_app(tree, app, version, logs)
+    try:
+        check_work_files(tree, app / f'Contents/Resources/totk/build/game-data/{version}', version)
+        if not (tree / f'extracted/{version}/elf/main.elf').is_file():   # the shaders in the game's own modules are read there
+            raise BuildError(f'{tree}: no extracted/{version}/elf/main.elf')
+    except (BuildError, OSError) as e:
+        say(f'   shaders of the game that this code finds and the app\'s startup seed lacks are left out: {e}; '
+            'a full rebuild with build_app.py brings them')
+        return False
+    say('   this code finds shaders of the game that the app\'s startup seed lacks: the seed is made again with them')
+    return True
+
+
 def replace_seed(tree, tmp, version, game, logs, bundle_id):
     """The new seed and its libraries in the app being assembled (tmp), as its shader data bundle, in place of the old
     ones (moved out of it and deleted in the background: 128,000 files)."""
@@ -655,6 +714,9 @@ def record_commit(tmp, work, *, native_5k=None):
         info.pop('MNGSourceCommit', None)
     build_app.record_launcher_version(info)   # the Launcher of this update, beside the commit in the HUD's build line
     build_app.record_update_source(info, work)
+    folder = os.environ.get('MNG_CONTRIB_FOLDER')   # build_app.contrib_folder: MNG Launcher keeps it outside its codes, which
+    if folder and 'MNGContributionFolder' in info:   # come and go (launcher/bundled_job.py); the files go along with the update
+        info['MNGContributionFolder'] = folder       # (tools/builder_jobs/old_sources.py bring)
     if native_5k is None:
         info.pop('MNGNative5K', None)
     else:
@@ -806,12 +868,18 @@ def replace_native_5k(res, action, made, version='v143'):
 def oot_update_blocker(folder, app=None, remake=False):
     """Why Ocarina of Time's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('oot')
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def fefw_update_blocker(folder, app=None, remake=False):
     """Why Fire Emblem: Fortune's Weave's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('fefw')
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
+
+
+def cp77_update_blocker(folder, app=None, remake=False):
+    """Why Cyberpunk 2077's update cannot run with this work folder ('' when it can)."""
+    module = _standalone_ns2_module('cp77')
     return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
 
 
@@ -861,11 +929,12 @@ def plan(app, work=None):
         shown = info.get('CFBundleShortVersionString')
         return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
                       game=game, version=FULL_BUILD_VERSIONS.get(game, {}).get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
-    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else ('cp77' if cp77_app(app) else None))
     if port_game:
         port_info = {
             'oot': ('Ocarina of Time', 'OcarinaOfTime_build', oot_update_blocker),
             'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build', fefw_update_blocker),
+            'cp77': ('Cyberpunk 2077', 'Cyberpunk2077_build', cp77_update_blocker),
         }[port_game]
         port_title, fallback_work, blocker_fn = port_info
         try:
@@ -912,11 +981,13 @@ def plan(app, work=None):
             check_work_files(folder / 'totk', data, version)
         except BuildError as e:
             return result('full', f'the startup shaders must be made again and the work folder cannot: {e}', **shown)
-        reason = 'the startup shaders are of another translation chain, shader key rule or translator: they are made again from the work folder'
+        reason = 'the startup shaders do not match the runtime’s translation settings and will be rebuilt from the work folder'
         if build_app.metal_compiler() is None:   # said before the update starts (the update itself only warns)
             reason += f'; without a Metal compiler their compiled libraries are left out ({build_app.NO_METAL_COMPILER})'
         return result('fast', reason, **shown)
     reason = 'the code modules, game data and startup shaders fit this repository: only the runtime is rebuilt'
+    if seed_corpus_behind(res, version):
+        reason += '; shaders of the game its startup seed lacks are added when the work folder has the game files'
     compiler = build_app.metal_compiler()
     gaps = missing_shader_libs(app, build_app.refused_shader_libs(folder / 'totk', compiler[1]) if compiler else frozenset())
     if gaps:   # main(): an express update completes them with a compiler at hand (after PR #2297)
@@ -1007,11 +1078,12 @@ def main(argv):
             if isinstance(error, ValueError) or (game == 'dread' and isinstance(error, module.BuildError)):
                 raise BuildError(str(error)) from error
             raise
-    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else ('cp77' if cp77_app(app) else None))
     if port_game:
         port_title, fallback_work = {
             'oot': ('Ocarina of Time', 'OcarinaOfTime_build'),
             'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build'),
+            'cp77': ('Cyberpunk 2077', 'Cyberpunk2077_build'),
         }[port_game]
         if args.native_5k or args.shader_libs:
             raise BuildError(f'{port_title}: --native-5k and --shader-libs are not supported (its update compiles its shader '
@@ -1021,6 +1093,8 @@ def main(argv):
         if port_game == 'oot' and args.code_only:   # no shaders and no network: only main and the App's code files
             return update_ocarina(app, work, mod=args.code_mod, code_only=True, stage=args.stage)
         renew_open_fonts(work)
+        if port_game == 'cp77':   # no shared list yet (shader_update.LISTS); the build records an empty one
+            return update_cp77(app, work, remake=args.seed, shared=args.list)
         listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
         if port_game == 'oot':
@@ -1082,6 +1156,7 @@ def main(argv):
     # bundle, as a new seed makes). A list with new shaders makes a new seed instead, which takes the app's libraries and
     # compiles every shader still without one (make_seed), gaps included.
     translate = args.seed or args.shader_libs or bool(listfile and list_adds_shaders(app, version, tree, listfile, logs))
+    translate = translate or corpus_adds_shaders(app, version, tree, logs)   # more of a Switch 2 game's files read than its seed was made with
     # startup shaders of the app's seed without a compiled library (a seed made without a compiler), less those this
     # compiler refused before: an express update with a compiler completes them as --shader-libs does, so no player
     # needs to know that option (after PR #2297)

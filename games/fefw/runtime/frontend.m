@@ -10,6 +10,7 @@
 #include <math.h>
 #include <pthread.h>
 #include "runtime.h"
+#include "phone_panel.h"
 #include "game_version.h"
 #include "fefw_ui_lang.h"
 #include "gamepad_layout.h"
@@ -573,7 +574,8 @@ static void screenshot_picture(void (^cb)(CGImageRef img)) {
 #include "shot_upload.h"   /* 截图分享: with its switch on, each saved screenshot is shared (screenshot.h totk_screenshot_shared) */
 #endif
 void runtime_front_resize_output(unsigned w,unsigned h) {
- dispatch_async(dispatch_get_main_queue(),^{settings_window_size(w,h,h?(double)w/h:0);});
+ double ratio=runtime_aspect_ratio()>0?runtime_aspect_ratio():(h?(double)w/h:0);
+ dispatch_async(dispatch_get_main_queue(),^{settings_window_size(w,h,ratio);});
 }
 #ifndef TOTK_SCREENSHOT_WINDOW
 /* gamepad.m calls the hook; there is nothing to take a picture with here. */
@@ -906,6 +908,7 @@ void runtime_front_run(void(*callback)(void)){
   if(!vsync_link_start(&displayLink,vsync_callback,vsync_tick))runtime_fail("native display link initialization");   /* a 60 Hz timer while macOS gives no link */
   note_window_screen();
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
+  phone_install_menu();
   mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }

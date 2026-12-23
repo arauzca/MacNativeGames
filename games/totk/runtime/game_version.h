@@ -121,6 +121,22 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+#elif defined(GAME_SPLR)
+/* Splatoon Raiders (0400380020056000), update v65536 (SDK 21.4.4 for the Switch 2, NVN2 231.39; modules main, subsdk0, sdk):
+   uses the GAME_NS2 host like Donkey Kong Bananza. */
+#ifndef GAME_NS2
+#define GAME_NS2 1
+#endif
+#define GAME_TITLE_ID 0x0400380020056000ULL
+#define TOTK_GAME_VERSION "v65536"
+#define GAME_NAME "Splatoon Raiders"
+#define GAME_FOLDER "SplatoonRaiders"
+#define GAME_LOG "splatoon-raiders"
+#define GAME_INBOX_ID "splr"
+#define TOTK_GAME_DIR "splr"
+#define GAME_ADDR_0xe995c4 0xffffffffu
+#define GAME_ADDR_0x2aa4fa0 0xffffffffu
+#define GAME_ADDR_0x453f648 0xffffffffu
 #elif defined(TOTK_GAME_V143)
 #define TOTK_GAME_VERSION "1.4.3"
 #define TOTK_GAME_DIR "v143"
@@ -177,6 +193,8 @@
 #define GAME_ADDR_0x453f648 0x4615d78
 #define GAME_ADDR_0x8f6cbc 0x8f2798
 #define GAME_ADDR_0xce3fec 0xbda798
+#define GAME_ADDR_0x12a1634 0x12bd34c   /* the physics world's step count: both places (patch_physics_steps) */
+#define GAME_ADDR_0x22b063c 0x232d1a4
 #define GAME_OUTPUT_CALL_WORD 0x94000083u
 #else
 #define TOTK_GAME_VERSION "1.0.0"
@@ -217,6 +235,8 @@
 #define GAME_ADDR_0x453f648 0x453f648
 #define GAME_ADDR_0x8f6cbc 0x8f6cbc
 #define GAME_ADDR_0xce3fec 0xce3fec
+#define GAME_ADDR_0x12a1634 0x12a1634
+#define GAME_ADDR_0x22b063c 0x22b063c
 #define GAME_OUTPUT_CALL_WORD 0x94000082u
 #endif
 /* Tears of the Kingdom itself (any version): its patch sites, crash fixups and survey. */

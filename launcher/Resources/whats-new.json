@@ -1,17 +1,17 @@
 {
-  "version": "1.2.7",
+  "version": "1.3.1",
   "items": [
     {
-      "zh": "新游戏：塞尔达传说 旷野之息 Nintendo Switch 2 Edition",
-      "en": "New game: The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition"
+      "zh": "以后修好的问题不用再等新版 Launcher：点游戏的“极速更新”，会先下载最新代码，再更新这个游戏",
+      "en": "Fixes no longer wait for a new Launcher: Express update on a game downloads the newest code first, then updates the game"
     },
     {
-      "zh": "火焰纹章：万缕千丝：修复过场动画卡顿",
-      "en": "Fire Emblem: Fortune's Weave: stuttering movies fixed"
+      "zh": "手机扫码就能当手柄用（在游戏里按 ⌘⇧G）",
+      "en": "Scan a code with your phone to use it as a controller (press ⌘⇧G in the game)"
     },
     {
-      "zh": "修复各种崩溃问题",
-      "en": "Various crashes fixed"
+      "zh": "修复各种崩溃问题；游戏打不开时会说明原因，比如模组不匹配、内存不够",
+      "en": "Fixed various crashes; a game that cannot start now says why, such as mods that do not match or too little memory"
     }
   ]
 }

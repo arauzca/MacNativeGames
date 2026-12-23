@@ -102,6 +102,10 @@ void runtime_gamepad_switch_capture(void *controller, int pressed) {
 }
 #if TARGET_OS_OSX
 static _Atomic int gamepadBackground, gamepadFocused = 1;
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#include "switch2_pro.h"
+static int switch2_accept_input(void) { return atomic_load(&gamepadFocused) || runtime_gamepad_background_enabled(); }
+#endif
 #endif
 
 /* Called on the main run loop by the already-open Switch HID motion stream. */
@@ -174,11 +178,20 @@ int runtime_gamepad_background_enabled(void) {
 #endif
 }
 #if TARGET_OS_OSX
+static void gamepad_focus_changed(void) {
+    int blocked = !atomic_load(&gamepadFocused) && !runtime_gamepad_background_enabled();
+#ifdef MNG_PHONE_GAMEPAD
+    // Unlike buttons, sensor samples do not pass through refresh_gamepads.
+    phoneMotionBlocked = blocked;
+    if (blocked) phone_motion_feed(NULL);
+#endif
+    if (blocked) runtime_gamepad_clear();
+    else refresh_gamepads();
+}
 static void gamepad_background_apply(int on) {
     atomic_store(&gamepadBackground, !!on);
     GCController.shouldMonitorBackgroundEvents = !!on;
-    if (!on && !atomic_load(&gamepadFocused)) runtime_gamepad_clear();
-    else refresh_gamepads();
+    gamepad_focus_changed();
 }
 static void load_gamepad_background(void) {
     char path[4096], word[64] = {0}, value[16], extra;
@@ -205,8 +218,7 @@ void runtime_gamepad_focus(int on) {
     uint64_t trace = gamepad_game_trace_row();
     if (trace) fprintf(stderr, GAMEPAD_TRACE_TAG " %llu t=%llu focus=%d background=%d system_background=%d\n",
         (unsigned long long)trace, (unsigned long long)runtime_now_ns(), !!on, runtime_gamepad_background_enabled(), GCController.shouldMonitorBackgroundEvents);
-    if (!on && !runtime_gamepad_background_enabled()) runtime_gamepad_clear();
-    else refresh_gamepads();
+    gamepad_focus_changed();
 #else
     (void)on;
 #endif
@@ -468,6 +480,9 @@ int runtime_gamepad_type(int *detected) {
     for (GCController *controller in GCController.controllers)
         if (controller.extendedGamepad) { found = gamepad_type_detect(controller.productCategory.UTF8String, controller.vendorName.UTF8String); break; }
 #if TARGET_OS_OSX
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+    if (found < 0 && switch2_pro_connected()) found = GAMEPAD_TYPE_SWITCH;
+#endif
     if (found < 0 && hidPad.present) found = GAMEPAD_TYPE_SWITCH;   /* the generic HID pads are Switch-style */
 #endif
     if (detected) *detected = found;
@@ -621,6 +636,9 @@ void runtime_gamepad_start(void) {
     mouse_start();
     dsu_start();   /* subscribe without taking motion away from native controllers */
     hid_pad_start();
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+    switch2_pro_start(refresh_gamepads, switch2_accept_input);
+#endif
     dispatch_queue_t bg = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     __block atomic_int answered = 0;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), bg, ^{

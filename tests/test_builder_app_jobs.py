@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.builder_jobs import build_job, checks, classify, history, installed, repo  # noqa: E402
+from tools.builder_jobs import build_job, checks, classify, history, installed, old_sources, repo  # noqa: E402
 from tools.builder_jobs.events import Emitter  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tests'))
 import switch_packages as sp  # noqa: E402
@@ -75,6 +75,13 @@ class Classify(unittest.TestCase):
         npdm[0x100:0x104] = b'ACI0'
         npdm[0x110:0x118] = int('040074A01BF12000', 16).to_bytes(8, 'little')
         (exefs / 'main.npdm').write_bytes(bytes(npdm))
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')   # an empty romfs: nothing to build from
+        self.assertIn('romfs', classify.classify([self.dir / 'dump'])[0].note)
+        romfs = exefs.parent / 'romfs/a/b'
+        romfs.mkdir(parents=True)
+        (romfs / '.DS_Store').write_bytes(b'x')
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')
+        (romfs / 'file.bin').write_bytes(b'x')
         self.assertEqual(self.roles(self.dir / 'dump')['dump'], ('ns2_dump', 'dkb', None))
 
     def test_plan_picks_the_newest_supported_update_and_needs_keys_and_fonts(self):
@@ -116,6 +123,19 @@ class Classify(unittest.TestCase):
         u = sp.nsp(self.dir / 'u.nsp', [('0100F2C0115B6800', 'update', 720896)])
         p = classify.plan(classify.classify([u, self.keys()]))
         self.assertIn('an update alone', p.blocks[0])
+
+    def test_a_game_the_window_has_no_case_for_asks_for_a_newer_launcher(self):
+        """Newer code may build a game that came after the Launcher running it (user 2026-12-22), where its App would have
+        no case to start it from. Not the command line, which has no cases, nor a game no Launcher lists (Cyberpunk 2077)."""
+        items = {'botw': classify.classify([sp.nsp(self.dir / 'b.nsp', [('01007EF00011E000', 'base', 0)]), self.keys()]),
+                 'cp77': [classify.Item('/c.nup', 'nup', game='cp77', title=classify.repo.CP77_TITLE)]}
+        def asks(game, cases):
+            with mock.patch.dict(os.environ, {'MNG_LANG': 'en', **({'MNG_LAUNCHER_GAMES': cases} if cases else {})}):
+                p = classify.plan(items[game])
+            self.assertEqual(p.game, game)
+            return 'needs a newer MNG Launcher' in ' '.join(p.blocks[:1])
+        self.assertTrue(asks('botw', 'oot,totk'))
+        self.assertEqual([asks('botw', 'oot,totk,botw'), asks('botw', None), asks('cp77', 'oot,totk')], [False] * 3)
 
     def test_a_game_built_from_its_base_only_refuses_an_update_before_the_build(self):
         """TMNT builds its 1.0.0 base game only and its build takes no --update: an update dropped beside it is refused
@@ -187,13 +207,16 @@ class Command(unittest.TestCase):
             with self.subTest(game), tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
                 self.assertEqual(repo.game_of_title(title), game)   # a plan's game is the table's version
-                app = tmp / f'Applications/{repo.GAMES[game]}.app'
-                (app / 'Contents').mkdir(parents=True)
-                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
                 nup, dump, other = tmp / 'game.nup', tmp / 'dump', tmp / 'other'
                 nup.write_bytes(b'')
                 (dump / 'updates' / update / 'exefs').mkdir(parents=True)
                 (other / 'updates' / str(int(update) + 65536) / 'exefs').mkdir(parents=True)
+                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
+                self.assertFalse(b.ns2_holds_update(other, update))
+
+                app = tmp / f'Applications/{repo.GAMES[game]}.app'
+                (app / 'Contents').mkdir(parents=True)
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
 
                 def run(base, kind='express'):
                     request = dict(plan=dict(game=game, base=str(base), keys=None, blocks=[]), output_dir=str(app.parent),
@@ -208,8 +231,6 @@ class Command(unittest.TestCase):
                 for base, plan_kind in ((other, 'express'), (nup, 'full')):
                     script, argv, work, out, kind, _ = run(base, plan_kind)
                     self.assertEqual((script, kind, work, argv[0]), (repo.BUILD_APP, 'full', tmp / 'w', str(base)))
-                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
-                self.assertFalse(b.ns2_holds_update(other, update))
 
     def test_another_version_or_an_unknown_one_takes_the_full_build_into_the_same_app(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -493,11 +514,13 @@ class Run(unittest.TestCase):
         self.logs.stop()
         self.tmp.cleanup()
 
+    script_of_its_own = True   # else the job is a real one, its command patched by the test
+
     def events(self, mode='ok'):
         (self.dir / 'work/dkb').mkdir(parents=True, exist_ok=True)
         (self.dir / 'work/dkb/mode').write_text(mode)
         out = io.StringIO()
-        code = build_job.run(self.request, Emitter(out), self.dir / 'history', script=self.script)
+        code = build_job.run(self.request, Emitter(out), self.dir / 'history', script=self.script if self.script_of_its_own else None)
         return code, [json.loads(line) for line in out.getvalue().splitlines()]
 
     def test_a_build_reports_stages_steps_progress_and_records_its_times(self):
@@ -516,6 +539,25 @@ class Run(unittest.TestCase):
         _, again = self.events()   # the second build's bar comes from the first one's times
         self.assertTrue(again[0]['measured'])
         self.assertTrue(any(e['event'] == 'progress' and e['left'] is not None for e in again))
+
+    def test_a_build_that_worked_takes_the_contributions_along_and_tidies_the_codes(self):
+        """What only a real build does (run without a script of the test's own): the app goes into the list, its
+        contribution file comes out of the replaced app's code, and the codes nothing needs go (old_sources.py)."""
+        old, new, out = self.dir / 'code/shader-list-contribution', self.dir / 'stays', self.dir / 'Zelda.app'
+        old.mkdir(parents=True)
+        (old / '.shader-list-contribution.txt.upload').write_text('off\n')
+        for mode, asked in (('fail', 0), ('ok', 1)):
+            with self.subTest(mode), mock.patch.object(installed, 'remember') as remember, mock.patch.object(old_sources, 'start') as start, \
+                    mock.patch.object(old_sources, 'contributions', side_effect=[old, new]), \
+                    mock.patch('tools.builder_jobs.build_errors.report', return_value=None), \
+                    mock.patch.multiple(build_job, check_folders=mock.DEFAULT, check_memory=mock.DEFAULT, command=lambda request, python: (
+                        self.script, ['--work', str(self.dir / 'work/dkb'), '-o', str(out)], self.dir / 'work/dkb', out, 'shaders', 'totk')):
+                self.script_of_its_own = False
+                code, events = self.events(mode)
+                self.assertEqual((code == 0, events[-1]['ok']), (mode == 'ok', mode == 'ok'))
+                self.assertEqual((remember.call_count, start.call_count), (asked, asked))
+                self.assertEqual((new / '.shader-list-contribution.txt.upload').is_file(), mode == 'ok')
+        remember.assert_called_with([str(out)])
 
     def test_a_failure_names_the_error_and_the_step_log(self):
         code, events = self.events('fail')

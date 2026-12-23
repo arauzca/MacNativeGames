@@ -484,8 +484,9 @@ needed beyond Tears of the Kingdom NS2:
   counters are not ported.
 - **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
   Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
-  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game to
-  apply its display mode again: 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game,
+  once for each pick, to apply its display mode again (a pre-rendered movie has the canvas to itself: the game sets its
+  1920x1080 in every frame and applies its mode when it ends): 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
   5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
   `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
   every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
@@ -688,3 +689,39 @@ space-containing path, so the OS could not launch them. With a separate space-fr
 dependencies, all 15 update tests passed in 2.7 s; no product or test-source workaround was applied. Full discovery
 was not repeated after that environment-only recheck. Logs and source/executable hashes are in the external
 commit-validation.json, commit-tests.log, commit-updates-recheck.log and commit-*-build.log files.
+
+**GameShare button (2026-12-22).** Bananza ended when a player chose GameShare (reports 888, 890). The host answered
+`nn::streamplay::OpenSessionWithMatchmakeSupport` with an open session and wrote 0x40 zero bytes to its `SessionInfo`, which
+is 4 bytes: over the saved registers and the return address of the caller. That page of the console is now closed by the
+player like the others (`shared/runtime/console_pages.c`: the library's own result 0x3d1f, nothing written), which Bananza and
+Pokopia take as "not shared"; `GetConnectionState` fills both words of its struct. Checked with Bananza's own code for the
+button in `probe-memory`: the old runtime stopped at the reports' main+0x186f6b4, the new one goes on. Not yet pressed in a
+running game.
+
+## Splatoon Raiders (0400380020056000, update v65536, SDK 21.4.4)
+
+The third game on this host, built from a `.nup` or a dump folder with `GAME_SPLR` / `GAME_NS2`
+([`games/splr`](../games/splr/README.md)). Its SDK 21.4.4 and NVN2 231.39 needed, beyond the SDK 20 games:
+
+- NVN2 231.39 from `nvnDeviceGetInteger` (the game refuses the Bananza value 231.30), and
+  `nvnProgramSetShadersExt`'s extension field, which this game fills; the host ignores it instead of aborting.
+- SDK 21 `pl`: `GetBuiltInFontData` / `GetBuiltInFontDataSet` / `GetSharedFont` / `RequestLoadNxFont` are answered from the
+  shared-font region rather than the unserved `pl:u`; the BFTTF header stays for the game's
+  `ScalableFontEngineHelper::Decode`.
+- SDK 21 audio (`AcquireAudioOutputDeviceNotification`), account (`IsNetworkServiceAccountAvailable`), time
+  (`IsAccuracySufficient`) and fs (`EnableGlobalFileDataCache`); each would fault or abort in the SDK when the service is
+  absent.
+- SDK 21 HID (`GetTouchScreenStates<16>`, `GetGyroscopeZeroDriftMode`).
+- Metal descriptor mip clamps: the game declares 9 mip levels on 256x256 targets whose block-render auxiliary is 64x64;
+  Metal allows 7 there and aborts, so `tex_desc`, `blk_aux` and the storage-shared upgrade paths keep
+  `1 + log2(largest dimension)`.
+
+State 2026-12-05: the `.nup` imports, rewrites and packages; the app renders the difficulty screen, starts a new game and
+renders the opening scenes on an M3. An earlier translated-shader cache made the 3D picture almost solid magenta; with
+the cache cleared the runtime translates again and 2D UI, subtitles and the sky/clouds are right, but opaque 3D geometry
+(the pod, the ship and the water) is still magenta. The translator also picked up the texture-metadata merge fixes from the
+`Splatoon` branch (a Lod-derived shape no longer overrides a sample's type, and merged metadata is published for later
+bindings), and the newly published `prebuilt/macos-arm64/totk_xlate` is what the app carries. The first level, combat and a play-through are not validated. The app ships
+without a translated shader seed: the seed disagreed with the runtime (every draw skipped, the window stayed magenta),
+so the shaders translate on demand; `TOTK_GPU_WIDEN=1`, the launcher's default, hung the GPU watchdog at the first
+cutscene and is off for this game.
